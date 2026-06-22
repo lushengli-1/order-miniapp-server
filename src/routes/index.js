@@ -44,6 +44,16 @@ router.get('/order/list', authRequired, orderController.getUserOrders);
 router.get('/order/:id', authRequired, orderController.getOrderDetail);
 router.post('/order/:id/cancel', authRequired, orderController.cancelOrder);
 
+// ===== 收藏 =====
+router.get('/favorites', authRequired, dishController.getFavorites);
+router.post('/favorite/add', authRequired, dishController.addFavorite);
+router.post('/favorite/remove', authRequired, dishController.removeFavorite);
+
+// ===== 评价 =====
+router.post('/review/add', authRequired, dishController.addReview);
+router.get('/reviews/:dishId', dishController.getDishReviews);
+router.get('/reviews/stats/:storeId?', dishController.getReviewStats);
+
 // ===== 商家端 =====
 router.get('/merchant/statistics', authMerchant, orderController.getStatistics);
 
@@ -64,6 +74,7 @@ router.post('/merchant/store/update/:storeId?', authMerchant, dishController.upd
 
 // 订单管理
 router.get('/merchant/orders', authMerchant, orderController.merchantGetOrders);
+router.get('/merchant/reviews', authMerchant, dishController.merchantGetReviews);
 router.post('/merchant/order/:id/status', authMerchant, orderController.updateOrderStatus);
 
 module.exports = router;

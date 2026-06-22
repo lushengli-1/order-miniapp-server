@@ -101,6 +101,28 @@ async function getUserOrders(req, res) {
     params.push(pageSize, offset);
 
     const [rows] = await pool.query(query, params);
+
+    // 检查每个订单是否已全部评价
+    if (rows.length > 0) {
+      const orderIds = rows.map(r => r.id);
+      const [reviewCounts] = await pool.query(
+        `SELECT r.order_id, COUNT(*) as cnt FROM reviews r WHERE r.order_id IN (${orderIds.map(() => '?').join(',')}) GROUP BY r.order_id`,
+        orderIds
+      );
+      const [itemCounts] = await pool.query(
+        `SELECT order_id, COUNT(*) as cnt FROM order_items WHERE order_id IN (${orderIds.map(() => '?').join(',')}) GROUP BY order_id`,
+        orderIds
+      );
+      const reviewMap = {};
+      for (const r of reviewCounts) reviewMap[r.order_id] = r.cnt;
+      const itemMap = {};
+      for (const i of itemCounts) itemMap[i.order_id] = i.cnt;
+
+      for (const order of rows) {
+        order.reviewed = (reviewMap[order.id] || 0) >= (itemMap[order.id] || 0);
+      }
+    }
+
     res.json(success({ list: rows, page, pageSize }));
   } catch (err) {
     res.json(fail('获取订单失败'));
@@ -114,7 +136,21 @@ async function getOrderDetail(req, res) {
     const [orders] = await pool.query('SELECT * FROM orders WHERE id = ?', [id]);
     if (orders.length === 0) return res.json(fail('订单不存在'));
     const [items] = await pool.query('SELECT * FROM order_items WHERE order_id = ?', [id]);
-    res.json(success({ ...orders[0], items }));
+
+    // 获取该订单中已评价的菜品
+    const [reviews] = await pool.query('SELECT dish_id, rating, content, created_at FROM reviews WHERE order_id = ?', [id]);
+    const reviewMap = {};
+    for (const r of reviews) {
+      reviewMap[r.dish_id] = { rating: r.rating, content: r.content, created_at: r.created_at };
+    }
+
+    // 给每个 item 标记 review 信息
+    const itemsWithReview = items.map(item => ({
+      ...item,
+      review: reviewMap[item.dish_id] || null
+    }));
+
+    res.json(success({ ...orders[0], items: itemsWithReview }));
   } catch (err) {
     res.json(fail('获取失败'));
   }

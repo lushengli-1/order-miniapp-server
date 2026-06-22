@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS categories (
   name        VARCHAR(64) NOT NULL COMMENT '分类名称',
   sort        INT NOT NULL DEFAULT 0 COMMENT '排序',
   created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_store_name (store_id, name),
   INDEX idx_store (store_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -111,22 +112,46 @@ CREATE TABLE IF NOT EXISTS order_items (
   INDEX idx_order (order_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 收藏表
+CREATE TABLE IF NOT EXISTS favorites (
+  id          INT PRIMARY KEY AUTO_INCREMENT,
+  user_id     INT NOT NULL,
+  dish_id     INT NOT NULL,
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_user_dish (user_id, dish_id),
+  INDEX idx_user (user_id),
+  INDEX idx_dish (dish_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 评价表
+CREATE TABLE IF NOT EXISTS reviews (
+  id          INT PRIMARY KEY AUTO_INCREMENT,
+  dish_id     INT NOT NULL,
+  user_id     INT NOT NULL,
+  order_id    INT NOT NULL COMMENT '关联订单',
+  rating      TINYINT NOT NULL COMMENT '评分1-5',
+  content     TEXT DEFAULT NULL COMMENT '评价内容',
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_dish (dish_id),
+  INDEX idx_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 初始化测试数据
-INSERT INTO users (openid, nickname, role) VALUES
+INSERT IGNORE INTO users (openid, nickname, role) VALUES
 ('merchant_001', '测试商家', 1),
 ('user_001', '测试用户', 0);
 
-INSERT INTO stores (user_id, name, phone, address, notice) VALUES
+INSERT IGNORE INTO stores (user_id, name, phone, address, notice) VALUES
 (1, '美味餐厅', '13800138000', '北京市朝阳区XX路100号', '欢迎光临！本店新开业，全场8折优惠！');
 
-INSERT INTO categories (store_id, name, sort) VALUES
+INSERT IGNORE INTO categories (store_id, name, sort) VALUES
 (1, '热销推荐', 0),
 (1, '川湘菜', 1),
 (1, '粤菜', 2),
 (1, '饮品', 3),
 (1, '主食', 4);
 
-INSERT INTO dishes (store_id, category_id, name, image, price, original_price, description, sales, is_recommend) VALUES
+INSERT IGNORE INTO dishes (store_id, category_id, name, image, price, original_price, description, sales, is_recommend) VALUES
 (1, 1, '招牌红烧肉', '', 48.00, 58.00, '肥而不腻，入口即化', 128, 1),
 (1, 1, '糖醋里脊', '', 38.00, 45.00, '酸甜可口', 96, 1),
 (1, 1, '麻婆豆腐', '', 18.00, 22.00, '麻辣鲜香', 85, 0),

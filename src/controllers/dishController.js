@@ -224,5 +224,113 @@ async function deleteCategory(req, res) {
 module.exports = {
   getStoreInfo, updateStore, getCategories, getDishes, getRecommendedDishes, searchDishes, getDishDetail,
   merchantGetDishes, addDish, updateDish, deleteDish,
-  merchantGetCategories, addCategory, updateCategory, deleteCategory
+  merchantGetCategories, addCategory, updateCategory, deleteCategory,
+  getFavorites, addFavorite, removeFavorite,
+  addReview, getDishReviews, merchantGetReviews, getReviewStats
 };
+
+// ====== 收藏 ======
+
+async function getFavorites(req, res) {
+  try {
+    const userId = req.user.id;
+    const [rows] = await pool.query(
+      'SELECT d.*, f.id as favorite_id FROM favorites f JOIN dishes d ON f.dish_id = d.id WHERE f.user_id = ? ORDER BY f.created_at DESC',
+      [userId]
+    );
+    res.json(success(rows));
+  } catch (err) {
+    res.json(fail('获取收藏失败'));
+  }
+}
+
+async function addFavorite(req, res) {
+  try {
+    const userId = req.user.id;
+    const { dish_id } = req.body;
+    await pool.query('INSERT IGNORE INTO favorites (user_id, dish_id) VALUES (?, ?)', [userId, dish_id]);
+    res.json(success(null, '已收藏'));
+  } catch (err) {
+    res.json(fail('收藏失败'));
+  }
+}
+
+async function removeFavorite(req, res) {
+  try {
+    const userId = req.user.id;
+    const { dish_id } = req.body;
+    await pool.query('DELETE FROM favorites WHERE user_id = ? AND dish_id = ?', [userId, dish_id]);
+    res.json(success(null, '已取消收藏'));
+  } catch (err) {
+    res.json(fail('操作失败'));
+  }
+}
+
+// ====== 评价 ======
+
+async function addReview(req, res) {
+  try {
+    const userId = req.user.id;
+    const { dish_id, order_id, rating, content } = req.body;
+    if (!dish_id || !order_id || !rating || rating < 1 || rating > 5) {
+      return res.json(fail('参数不完整'));
+    }
+    const [existing] = await pool.query('SELECT id FROM reviews WHERE user_id = ? AND order_id = ? AND dish_id = ?', [userId, order_id, dish_id]);
+    if (existing.length > 0) {
+      return res.json(fail('已评价过该菜品'));
+    }
+    await pool.query(
+      'INSERT INTO reviews (dish_id, user_id, order_id, rating, content) VALUES (?, ?, ?, ?, ?)',
+      [dish_id, userId, order_id, rating, content || null]
+    );
+    res.json(success(null, '评价成功'));
+  } catch (err) {
+    res.json(fail('评价失败'));
+  }
+}
+
+async function getDishReviews(req, res) {
+  try {
+    const { dishId } = req.params;
+    const [rows] = await pool.query(
+      'SELECT r.*, u.nickname, u.avatar FROM reviews r LEFT JOIN users u ON r.user_id = u.id WHERE r.dish_id = ? ORDER BY r.created_at DESC',
+      [dishId]
+    );
+    const [[{ avg }]] = await pool.query('SELECT COALESCE(ROUND(AVG(rating), 1), 0) as avg FROM reviews WHERE dish_id = ?', [dishId]);
+    res.json(success({ list: rows, avg_rating: avg }));
+  } catch (err) {
+    res.json(fail('获取评价失败'));
+  }
+}
+
+async function merchantGetReviews(req, res) {
+  try {
+    const storeId = 1;
+    const [rows] = await pool.query(
+      `SELECT r.*, d.name as dish_name, u.nickname FROM reviews r
+       JOIN dishes d ON r.dish_id = d.id
+       LEFT JOIN users u ON r.user_id = u.id
+       WHERE d.store_id = ? ORDER BY r.created_at DESC`,
+      [storeId]
+    );
+    res.json(success(rows));
+  } catch (err) {
+    res.json(fail('获取评价失败'));
+  }
+}
+
+// 获取评价统计（按菜品聚合）
+async function getReviewStats(req, res) {
+  try {
+    const storeId = req.params.storeId || 1;
+    const [rows] = await pool.query(
+      `SELECT r.dish_id, COUNT(*) as count, ROUND(AVG(r.rating), 1) as avg_rating
+       FROM reviews r JOIN dishes d ON r.dish_id = d.id
+       WHERE d.store_id = ? GROUP BY r.dish_id`,
+      [storeId]
+    );
+    res.json(success(rows));
+  } catch (err) {
+    res.json(fail('获取评价统计失败'));
+  }
+}
