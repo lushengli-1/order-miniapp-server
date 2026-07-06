@@ -14,8 +14,12 @@ async function createOrder(req, res) {
 
     await conn.beginTransaction();
 
-    // 获取用户默认店铺（简化：固定store_id=1）
-    const storeId = 1;
+    const [stores] = await conn.query('SELECT id FROM stores ORDER BY id DESC LIMIT 1');
+    const storeId = stores.length > 0 ? stores[0].id : null;
+    if (!storeId) {
+      await conn.rollback();
+      return res.json(fail('店铺不存在'));
+    }
 
     // 计算总价并检查库存
     let totalAmount = 0;
@@ -185,8 +189,8 @@ async function merchantGetOrders(req, res) {
   try {
     const { status } = req.query;
     const { page, pageSize, offset } = getPagination(req.query);
-    let query = 'SELECT o.*, u.nickname FROM orders o LEFT JOIN users u ON o.user_id = u.id WHERE 1=1';
-    const params = [];
+    let query = 'SELECT o.*, u.nickname FROM orders o LEFT JOIN users u ON o.user_id = u.id WHERE o.store_id = ?';
+    const params = [req.storeId];
 
     if (status !== undefined && status !== '') {
       query += ' AND o.status = ?';
@@ -229,7 +233,7 @@ async function updateOrderStatus(req, res) {
 // 商家端统计数据
 async function getStatistics(req, res) {
   try {
-    const storeId = 1;
+    const storeId = req.storeId;
 
     // 今日营业额
     const [todaySales] = await pool.query(
@@ -290,7 +294,7 @@ async function payOrder(req, res) {
     if (orders[0].status !== 0) return res.json(fail('当前状态无需确认'));
 
     await pool.query('UPDATE orders SET status = 1 WHERE id = ?', [id]);
-    res.json(success({ order_id: parseInt(id) }, '免单成功！'));
+    res.json(success({ order_id: parseInt(id) }, '确认成功'));
   } catch (err) {
     console.error('免单确认失败:', err);
     res.json(fail('操作失败'));

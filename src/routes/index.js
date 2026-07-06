@@ -11,7 +11,7 @@ const router = express.Router();
 
 // 文件上传配置
 const storage = multer.diskStorage({
-  destination: path.join(__dirname, '../../uploads'),
+  destination: path.join(__dirname, '../../../uploads'),
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname);
     cb(null, `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`);
@@ -20,8 +20,16 @@ const storage = multer.diskStorage({
 const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
 
 // ===== 用户认证 =====
+router.post('/auth/register', authController.register);
 router.post('/auth/login', authController.login);
+router.post('/auth/wechat/login', authController.wechatLogin);
 router.get('/auth/userinfo', authRequired, authController.getUserInfo);
+router.post('/auth/avatar/update', authRequired, authController.updateAvatar);
+router.post('/auth/userinfo/update', authRequired, authController.updateUserInfo);
+router.post('/auth/setup', authRequired, authController.setupUser);
+
+// ===== 邀请码 =====
+router.post('/admin/invite-code/generate', authController.generateInviteCode);
 
 // ===== 店铺 & 菜品（公开） =====
 router.get('/store/:storeId?', dishController.getStoreInfo);
@@ -30,6 +38,7 @@ router.get('/dishes/:storeId?', dishController.getDishes);
 router.get('/dishes/recommend/:storeId?', dishController.getRecommendedDishes);
 router.get('/dishes/search/:storeId?', dishController.searchDishes);
 router.get('/dish/:id', dishController.getDishDetail);
+router.get('/dishes/popular/:storeId?', dishController.getPopularDishes);
 
 // ===== 购物车（需登录） =====
 router.get('/cart', authRequired, cartController.getCart);
@@ -57,10 +66,13 @@ router.get('/reviews/stats/:storeId?', dishController.getReviewStats);
 // ===== 商家端 =====
 router.get('/merchant/statistics', authMerchant, orderController.getStatistics);
 
+// 图片上传
+router.post('/upload/image', authRequired, upload.single('image'), dishController.uploadImage);
+
 // 菜品管理
 router.get('/merchant/dishes/:storeId?', authMerchant, dishController.merchantGetDishes);
-router.post('/merchant/dish/add/:storeId?', authMerchant, upload.single('image'), dishController.addDish);
-router.post('/merchant/dish/update/:id', authMerchant, upload.single('image'), dishController.updateDish);
+router.post('/merchant/dish/add/:storeId?', authMerchant, dishController.addDish);
+router.post('/merchant/dish/update/:id', authMerchant, dishController.updateDish);
 router.post('/merchant/dish/delete/:id', authMerchant, dishController.deleteDish);
 
 // 分类管理

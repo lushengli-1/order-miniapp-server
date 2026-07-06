@@ -1,10 +1,18 @@
 const pool = require('../config/database');
 const { success, fail } = require('../utils');
 
+// 未指定店铺ID时取最新创建的店铺
+async function getDefaultStoreId() {
+  const [rows] = await pool.query('SELECT id FROM stores ORDER BY id DESC LIMIT 1');
+  return rows.length > 0 ? rows[0].id : null;
+}
+
 // 获取店铺信息
 async function getStoreInfo(req, res) {
   try {
-    const [rows] = await pool.query('SELECT * FROM stores WHERE id = ?', [req.params.storeId || 1]);
+    const storeId = req.params.storeId || await getDefaultStoreId();
+    if (!storeId) return res.json(fail('还没有店铺，请先注册成为大厨'));
+    const [rows] = await pool.query('SELECT * FROM stores WHERE id = ?', [storeId]);
     if (rows.length === 0) return res.json(fail('店铺不存在'));
     res.json(success(rows[0]));
   } catch (err) {
@@ -15,7 +23,7 @@ async function getStoreInfo(req, res) {
 // 更新店铺信息
 async function updateStore(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.storeId;
     const { name, phone, address, notice, status } = req.body;
     await pool.query(
       'UPDATE stores SET name = ?, phone = ?, address = ?, notice = ?, status = ? WHERE id = ?',
@@ -30,7 +38,7 @@ async function updateStore(req, res) {
 // 获取菜品分类
 async function getCategories(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.params.storeId || await getDefaultStoreId();
     const [rows] = await pool.query('SELECT * FROM categories WHERE store_id = ? ORDER BY sort ASC', [storeId]);
     res.json(success(rows));
   } catch (err) {
@@ -41,7 +49,7 @@ async function getCategories(req, res) {
 // 获取菜品列表（支持按分类筛选）
 async function getDishes(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.params.storeId || await getDefaultStoreId();
     const categoryId = req.query.category_id;
     let query = 'SELECT * FROM dishes WHERE store_id = ? AND status = 1';
     const params = [storeId];
@@ -62,7 +70,7 @@ async function getDishes(req, res) {
 // 获取推荐菜品
 async function getRecommendedDishes(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.params.storeId || await getDefaultStoreId();
     const [rows] = await pool.query(
       'SELECT * FROM dishes WHERE store_id = ? AND status = 1 AND is_recommend = 1 ORDER BY sales DESC LIMIT 6',
       [storeId]
@@ -76,7 +84,7 @@ async function getRecommendedDishes(req, res) {
 // 搜索菜品
 async function searchDishes(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.params.storeId || await getDefaultStoreId();
     const keyword = req.query.keyword || '';
     const [rows] = await pool.query(
       'SELECT * FROM dishes WHERE store_id = ? AND status = 1 AND name LIKE ? ORDER BY sales DESC',
@@ -100,12 +108,38 @@ async function getDishDetail(req, res) {
   }
 }
 
+// 获取热门菜品（大家都爱）
+async function getPopularDishes(req, res) {
+  try {
+    const storeId = req.params.storeId || await getDefaultStoreId();
+    const limit = parseInt(req.query.limit) || 10;
+
+    const [rows] = await pool.query(`
+      SELECT d.*,
+        COALESCE(f.cnt, 0) as fav_count,
+        COALESCE(r.avg_rating, 0) as avg_rating,
+        COALESCE(r.review_count, 0) as review_count,
+        (COALESCE(f.cnt, 0) * 2 + COALESCE(r.review_count, 0) + COALESCE(r.avg_rating, 0)) as popularity
+      FROM dishes d
+      LEFT JOIN (SELECT dish_id, COUNT(*) as cnt FROM favorites GROUP BY dish_id) f ON d.id = f.dish_id
+      LEFT JOIN (SELECT dish_id, AVG(rating) as avg_rating, COUNT(*) as review_count FROM reviews GROUP BY dish_id) r ON d.id = r.dish_id
+      WHERE d.store_id = ? AND d.status = 1
+      ORDER BY popularity DESC
+      LIMIT ?
+    `, [storeId, limit]);
+
+    res.json(success(rows));
+  } catch (err) {
+    res.json(fail('获取失败'));
+  }
+}
+
 // ====== 商家端 ======
 
 // 商家获取所有菜品（含下架）
 async function merchantGetDishes(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.storeId;
     const [rows] = await pool.query(
       'SELECT d.*, c.name as category_name FROM dishes d LEFT JOIN categories c ON d.category_id = c.id WHERE d.store_id = ? ORDER BY d.sort ASC, d.id ASC',
       [storeId]
@@ -116,19 +150,25 @@ async function merchantGetDishes(req, res) {
   }
 }
 
+// 单张图片上传
+async function uploadImage(req, res) {
+  if (!req.file) return res.json(fail('请选择图片'));
+  res.json(success({ url: `/uploads/${req.file.filename}` }));
+}
+
 // 添加菜品
 async function addDish(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
-    const { category_id, name, price, original_price, description, recipe, unit, stock, sort, is_recommend } = req.body;
-    const image = req.file ? `/uploads/${req.file.filename}` : '';
+    const storeId = req.storeId;
+    const { category_id, name, price, original_price, description, recipe, unit, stock, sort, is_recommend, image } = req.body;
 
     const [result] = await pool.query(
       'INSERT INTO dishes (store_id, category_id, name, image, price, original_price, description, recipe, unit, stock, sort, is_recommend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [storeId, category_id, name, image, price, original_price || 0, description || '', recipe || null, unit || '份', stock || 999, sort || 0, is_recommend || 0]
+      [storeId, category_id, name, image || '', price, original_price || 0, description || '', recipe || null, unit || '份', stock || 999, sort || 0, is_recommend || 0]
     );
     res.json(success({ id: result.insertId }, '添加成功'));
   } catch (err) {
+    console.error('添加菜品失败:', err.message);
     res.json(fail('添加失败'));
   }
 }
@@ -137,16 +177,16 @@ async function addDish(req, res) {
 async function updateDish(req, res) {
   try {
     const { id } = req.params;
-    const { category_id, name, price, original_price, description, recipe, unit, stock, status, sort, is_recommend } = req.body;
+    const { category_id, name, price, original_price, description, recipe, unit, stock, status, sort, is_recommend, image: bodyImage } = req.body;
 
     let imageSql = '';
-    const params = [];
-    if (req.file) {
+    const params = [category_id, name, price, original_price || 0, description || '', recipe || null, unit || '份', stock || 0, status ?? 1, sort || 0, is_recommend || 0];
+    if (bodyImage) {
       imageSql = ', image = ?';
-      params.push(`/uploads/${req.file.filename}`);
+      params.push(bodyImage);
     }
 
-    params.push(category_id, name, price, original_price || 0, description || '', recipe || null, unit || '份', stock || 0, status ?? 1, sort || 0, is_recommend || 0, id);
+    params.push(id);
 
     await pool.query(
       `UPDATE dishes SET category_id = ?, name = ?, price = ?, original_price = ?, description = ?, recipe = ?, unit = ?, stock = ?, status = ?, sort = ?, is_recommend = ?${imageSql} WHERE id = ?`,
@@ -154,6 +194,7 @@ async function updateDish(req, res) {
     );
     res.json(success(null, '更新成功'));
   } catch (err) {
+    console.error('更新菜品失败:', err.message);
     res.json(fail('更新失败'));
   }
 }
@@ -172,7 +213,7 @@ async function deleteDish(req, res) {
 // 商家管理分类
 async function merchantGetCategories(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.storeId;
     const [rows] = await pool.query('SELECT * FROM categories WHERE store_id = ? ORDER BY sort ASC', [storeId]);
     res.json(success(rows));
   } catch (err) {
@@ -182,7 +223,7 @@ async function merchantGetCategories(req, res) {
 
 async function addCategory(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.storeId;
     const { name, sort } = req.body;
     const [result] = await pool.query('INSERT INTO categories (store_id, name, sort) VALUES (?, ?, ?)', [storeId, name, sort || 0]);
     res.json(success({ id: result.insertId }, '添加成功'));
@@ -209,11 +250,8 @@ async function updateCategory(req, res) {
 async function deleteCategory(req, res) {
   try {
     const { id } = req.params;
-    // 检查该分类下是否有菜品
-    const [dishes] = await pool.query('SELECT COUNT(*) as count FROM dishes WHERE category_id = ?', [id]);
-    if (dishes[0].count > 0) {
-      return res.json(fail('该分类下有菜品，无法删除'));
-    }
+    // 同时删除该分类下的所有菜品
+    await pool.query('DELETE FROM dishes WHERE category_id = ?', [id]);
     await pool.query('DELETE FROM categories WHERE id = ?', [id]);
     res.json(success(null, '删除成功'));
   } catch (err) {
@@ -222,8 +260,8 @@ async function deleteCategory(req, res) {
 }
 
 module.exports = {
-  getStoreInfo, updateStore, getCategories, getDishes, getRecommendedDishes, searchDishes, getDishDetail,
-  merchantGetDishes, addDish, updateDish, deleteDish,
+  getStoreInfo, updateStore, getCategories, getDishes, getRecommendedDishes, searchDishes, getDishDetail, getPopularDishes,
+  merchantGetDishes, addDish, updateDish, deleteDish, uploadImage,
   merchantGetCategories, addCategory, updateCategory, deleteCategory,
   getFavorites, addFavorite, removeFavorite,
   addReview, getDishReviews, merchantGetReviews, getReviewStats
@@ -305,7 +343,7 @@ async function getDishReviews(req, res) {
 
 async function merchantGetReviews(req, res) {
   try {
-    const storeId = 1;
+    const storeId = req.storeId;
     const [rows] = await pool.query(
       `SELECT r.*, d.name as dish_name, u.nickname FROM reviews r
        JOIN dishes d ON r.dish_id = d.id
@@ -322,7 +360,7 @@ async function merchantGetReviews(req, res) {
 // 获取评价统计（按菜品聚合）
 async function getReviewStats(req, res) {
   try {
-    const storeId = req.params.storeId || 1;
+    const storeId = req.params.storeId || await getDefaultStoreId();
     const [rows] = await pool.query(
       `SELECT r.dish_id, COUNT(*) as count, ROUND(AVG(r.rating), 1) as avg_rating
        FROM reviews r JOIN dishes d ON r.dish_id = d.id
