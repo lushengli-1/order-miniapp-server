@@ -136,6 +136,16 @@ CREATE TABLE IF NOT EXISTS reviews (
   INDEX idx_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 邀请码表
+CREATE TABLE IF NOT EXISTS invite_codes (
+  id          INT PRIMARY KEY AUTO_INCREMENT,
+  code        VARCHAR(32) NOT NULL UNIQUE COMMENT '邀请码',
+  used        TINYINT NOT NULL DEFAULT 0 COMMENT '0-未使用 1-已使用',
+  used_by     INT DEFAULT NULL COMMENT '使用的用户ID',
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 初始化测试数据
 INSERT IGNORE INTO users (openid, nickname, role) VALUES
 ('merchant_001', '测试商家', 1),
