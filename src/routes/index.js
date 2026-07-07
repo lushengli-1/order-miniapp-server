@@ -34,11 +34,12 @@ router.post('/admin/invite-code/generate', authController.generateInviteCode);
 // ===== 店铺 & 菜品（公开） =====
 router.get('/store/:storeId?', dishController.getStoreInfo);
 router.get('/categories/:storeId?', dishController.getCategories);
-router.get('/dishes/:storeId?', dishController.getDishes);
+// 注意：具体路由必须在通配路由之前，否则 /dishes/popular 会被 /dishes/:storeId 截获
+router.get('/dishes/popular/:storeId?', dishController.getPopularDishes);
 router.get('/dishes/recommend/:storeId?', dishController.getRecommendedDishes);
 router.get('/dishes/search/:storeId?', dishController.searchDishes);
+router.get('/dishes/:storeId?', dishController.getDishes);
 router.get('/dish/:id', dishController.getDishDetail);
-router.get('/dishes/popular/:storeId?', dishController.getPopularDishes);
 
 // ===== 购物车（需登录） =====
 router.get('/cart', authRequired, cartController.getCart);

@@ -1,10 +1,9 @@
 const pool = require('../config/database');
 const { success, fail } = require('../utils');
 
-// 未指定店铺ID时取最新创建的店铺
-async function getDefaultStoreId() {
-  const [rows] = await pool.query('SELECT id FROM stores ORDER BY id DESC LIMIT 1');
-  return rows.length > 0 ? rows[0].id : null;
+// 未指定店铺ID时取环境变量中的店铺ID
+function getDefaultStoreId() {
+  return process.env.STORE_ID || null;
 }
 
 // 获取店铺信息

@@ -8,22 +8,15 @@ function hashPassword(password) {
   return crypto.createHash('sha256').update(password).digest('hex');
 }
 
-// 注册
+// 注册（所有用户默认注册为普通食客，大厨账号由管理员创建）
 async function register(req, res) {
   try {
-    const { username, password, nickname, role = 0, invite_code } = req.body;
+    const { username, password, nickname } = req.body;
     if (!username || !password) {
       return res.json(fail('用户名和密码不能为空'));
     }
     if (username.length < 2 || password.length < 4) {
       return res.json(fail('用户名至少2位，密码至少4位'));
-    }
-
-    // 大厨注册需要邀请码
-    if (role === 1) {
-      if (!invite_code) return res.json(fail('大厨注册需要邀请码'));
-      const [codes] = await pool.query('SELECT id FROM invite_codes WHERE code = ? AND used = 0', [invite_code]);
-      if (codes.length === 0) return res.json(fail('邀请码无效或已使用'));
     }
 
     const [existing] = await pool.query('SELECT id FROM users WHERE openid = ?', [username]);
@@ -33,38 +26,27 @@ async function register(req, res) {
 
     const hashedPwd = hashPassword(password);
     const [result] = await pool.query(
-      'INSERT INTO users (openid, password, nickname, role) VALUES (?, ?, ?, ?)',
-      [username, hashedPwd, nickname || username, role]
+      'INSERT INTO users (openid, password, nickname, role) VALUES (?, ?, ?, 0)',
+      [username, hashedPwd, nickname || username]
     );
 
     const userId = result.insertId;
-    const user = { id: userId, openid: username, nickname: nickname || username, role };
-
-    // 如果是大厨注册，自动创建店铺
-    let storeId = null;
-    if (role === 1) {
-      const [storeResult] = await pool.query(
-        "INSERT INTO stores (user_id, name, notice) VALUES (?, ?, '欢迎光临！')",
-        [userId, `${nickname || username}的厨房`]
-      );
-      storeId = storeResult.insertId;
-      // 标记邀请码已使用
-      await pool.query('UPDATE invite_codes SET used = 1, used_by = ? WHERE code = ?', [userId, invite_code]);
-    }
+    const user = { id: userId, openid: username, nickname: nickname || username, role: 0 };
 
     const token = jwt.sign(
-      { id: userId, openid: user.openid, role: user.role },
+      { id: userId, openid: user.openid, role: 0 },
       process.env.JWT_SECRET,
       { expiresIn: '30d' }
     );
 
-    res.json(success({ token, user: { ...user, store_id: storeId } }, '注册成功'));
+    res.json(success({ token, user }, '注册成功'));
   } catch (err) {
     console.error('注册失败:', err);
     res.json(fail('注册失败'));
   }
 }
 
+// 登录
 // 登录
 async function login(req, res) {
   try {
@@ -235,32 +217,16 @@ async function wechatLogin(req, res) {
   }
 }
 
-// 新用户补全信息（身份、昵称）
+// 新用户补全信息（昵称）
 async function setupUser(req, res) {
   try {
-    const { role, nickname, invite_code } = req.body;
+    const { nickname } = req.body;
     const userId = req.user.id;
 
-    // 更新昵称
     if (nickname) {
       await pool.query('UPDATE users SET nickname = ? WHERE id = ?', [nickname, userId]);
     }
 
-    // 升级为大厨
-    if (role === 1) {
-      if (!invite_code) return res.json(fail('大厨注册需要邀请码'));
-      const [codes] = await pool.query('SELECT id FROM invite_codes WHERE code = ? AND used = 0', [invite_code]);
-      if (codes.length === 0) return res.json(fail('邀请码无效或已使用'));
-
-      await pool.query('UPDATE users SET role = 1 WHERE id = ?', [userId]);
-      await pool.query(
-        "INSERT INTO stores (user_id, name, notice) VALUES (?, ?, '欢迎光临！')",
-        [userId, `${nickname || '微信用户'}的厨房`]
-      );
-      await pool.query('UPDATE invite_codes SET used = 1, used_by = ? WHERE code = ?', [userId, invite_code]);
-    }
-
-    // 返回更新后的用户
     const [users] = await pool.query('SELECT id, nickname, avatar, phone, role FROM users WHERE id = ?', [userId]);
     const user = users[0];
     let storeId = null;
@@ -278,4 +244,5 @@ async function setupUser(req, res) {
   }
 }
 
+module.exports
 module.exports = { login, register, getUserInfo, generateInviteCode, updateAvatar, updateUserInfo, wechatLogin, setupUser };
