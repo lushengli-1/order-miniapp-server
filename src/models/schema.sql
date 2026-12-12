@@ -8,7 +8,8 @@ USE order_app;
 -- 用户表
 CREATE TABLE IF NOT EXISTS users (
   id          INT PRIMARY KEY AUTO_INCREMENT,
-  openid      VARCHAR(64) NOT NULL UNIQUE COMMENT '微信openid',
+  openid      VARCHAR(64) NOT NULL UNIQUE COMMENT '微信openid/用户名',
+  password    VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'SHA256密码',
   nickname    VARCHAR(64) DEFAULT '' COMMENT '昵称',
   avatar      VARCHAR(256) DEFAULT '' COMMENT '头像',
   phone       VARCHAR(20) DEFAULT '' COMMENT '手机号',
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS orders (
   status        TINYINT NOT NULL DEFAULT 0 COMMENT '0-待支付 1-待处理 2-制作中 3-已完成 4-已取消',
   remark        VARCHAR(256) DEFAULT '' COMMENT '备注',
   table_no      VARCHAR(16) DEFAULT '' COMMENT '桌号',
+  meal_time     DATETIME DEFAULT NULL COMMENT '预约用餐时间',
+  guest_count   INT NOT NULL DEFAULT 1 COMMENT '用餐人数',
   pay_time      DATETIME DEFAULT NULL COMMENT '支付时间',
   created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at    DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -136,13 +139,34 @@ CREATE TABLE IF NOT EXISTS reviews (
   INDEX idx_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 朋友推荐表（吃过且预约完成后才能推荐）
+CREATE TABLE IF NOT EXISTS dish_recommendations (
+  id          INT PRIMARY KEY AUTO_INCREMENT,
+  user_id     INT NOT NULL,
+  dish_id     INT NOT NULL,
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_user_dish (user_id, dish_id),
+  INDEX idx_dish (dish_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 邀请码表
+CREATE TABLE IF NOT EXISTS invite_codes (
+  id          INT PRIMARY KEY AUTO_INCREMENT,
+  code        VARCHAR(32) NOT NULL UNIQUE COMMENT '邀请码',
+  used        TINYINT NOT NULL DEFAULT 0 COMMENT '0-未使用 1-已使用',
+  used_by     INT DEFAULT NULL COMMENT '使用者用户ID',
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 初始化测试数据
-INSERT IGNORE INTO users (openid, nickname, role) VALUES
-('merchant_001', '测试商家', 1),
-('user_001', '测试用户', 0);
+INSERT IGNORE INTO users (openid, password, nickname, role) VALUES
+('merchant_001', SHA2('123456', 256), '测试商家', 1),
+('user_001', SHA2('123456', 256), '测试用户', 0);
+
+INSERT IGNORE INTO invite_codes (code) VALUES ('TEST01');
 
 INSERT IGNORE INTO stores (user_id, name, phone, address, notice) VALUES
-(1, '美味餐厅', '13800138000', '北京市朝阳区XX路100号', '欢迎光临！本店新开业，全场8折优惠！');
+(1, '今天吃啥', '', '', '今天想吃啥，提前告诉我～');
 
 INSERT IGNORE INTO categories (store_id, name, sort) VALUES
 (1, '热销推荐', 0),

@@ -1,7 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const path = require('path');
-const { authRequired, authMerchant } = require('../middleware/auth');
+const { authRequired, authOptional, authMerchant } = require('../middleware/auth');
 const authController = require('../controllers/authController');
 const dishController = require('../controllers/dishController');
 const cartController = require('../controllers/cartController');
@@ -37,7 +37,7 @@ router.get('/categories/:storeId?', dishController.getCategories);
 router.get('/dishes/:storeId?', dishController.getDishes);
 router.get('/dishes/recommend/:storeId?', dishController.getRecommendedDishes);
 router.get('/dishes/search/:storeId?', dishController.searchDishes);
-router.get('/dish/:id', dishController.getDishDetail);
+router.get('/dish/:id', authOptional, dishController.getDishDetail);
 router.get('/dishes/popular/:storeId?', dishController.getPopularDishes);
 
 // ===== 购物车（需登录） =====
@@ -57,6 +57,9 @@ router.post('/order/:id/cancel', authRequired, orderController.cancelOrder);
 router.get('/favorites', authRequired, dishController.getFavorites);
 router.post('/favorite/add', authRequired, dishController.addFavorite);
 router.post('/favorite/remove', authRequired, dishController.removeFavorite);
+
+// ===== 朋友推荐 =====
+router.post('/dish/:id/recommend', authRequired, dishController.toggleRecommendation);
 
 // ===== 评价 =====
 router.post('/review/add', authRequired, dishController.addReview);

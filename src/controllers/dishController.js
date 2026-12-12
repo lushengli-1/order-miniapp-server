@@ -11,7 +11,7 @@ async function getDefaultStoreId() {
 async function getStoreInfo(req, res) {
   try {
     const storeId = req.params.storeId || await getDefaultStoreId();
-    if (!storeId) return res.json(fail('还没有店铺，请先注册成为大厨'));
+    if (!storeId) return res.json(fail('还没有菜单，请主人先创建菜单'));
     const [rows] = await pool.query('SELECT * FROM stores WHERE id = ?', [storeId]);
     if (rows.length === 0) return res.json(fail('店铺不存在'));
     res.json(success(rows[0]));
@@ -51,14 +51,16 @@ async function getDishes(req, res) {
   try {
     const storeId = req.params.storeId || await getDefaultStoreId();
     const categoryId = req.query.category_id;
-    let query = 'SELECT * FROM dishes WHERE store_id = ? AND status = 1';
+    let query = `SELECT d.*,
+      (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count
+      FROM dishes d WHERE d.store_id = ? AND d.status = 1`;
     const params = [storeId];
 
     if (categoryId) {
-      query += ' AND category_id = ?';
+      query += ' AND d.category_id = ?';
       params.push(categoryId);
     }
-    query += ' ORDER BY sort ASC, id ASC';
+    query += ' ORDER BY d.sort ASC, d.id ASC';
 
     const [rows] = await pool.query(query, params);
     res.json(success(rows));
@@ -72,7 +74,9 @@ async function getRecommendedDishes(req, res) {
   try {
     const storeId = req.params.storeId || await getDefaultStoreId();
     const [rows] = await pool.query(
-      'SELECT * FROM dishes WHERE store_id = ? AND status = 1 AND is_recommend = 1 ORDER BY sales DESC LIMIT 6',
+      `SELECT d.*,
+        (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count
+        FROM dishes d WHERE d.store_id = ? AND d.status = 1 AND d.is_recommend = 1 ORDER BY d.sales DESC LIMIT 6`,
       [storeId]
     );
     res.json(success(rows));
@@ -87,7 +91,9 @@ async function searchDishes(req, res) {
     const storeId = req.params.storeId || await getDefaultStoreId();
     const keyword = req.query.keyword || '';
     const [rows] = await pool.query(
-      'SELECT * FROM dishes WHERE store_id = ? AND status = 1 AND name LIKE ? ORDER BY sales DESC',
+      `SELECT d.*,
+        (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count
+        FROM dishes d WHERE d.store_id = ? AND d.status = 1 AND d.name LIKE ? ORDER BY d.sales DESC`,
       [storeId, `%${keyword}%`]
     );
     res.json(success(rows));
@@ -100,9 +106,36 @@ async function searchDishes(req, res) {
 async function getDishDetail(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query('SELECT * FROM dishes WHERE id = ? AND status = 1', [id]);
+    const [rows] = await pool.query(
+      `SELECT d.*,
+        (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count
+        FROM dishes d WHERE d.id = ? AND d.status = 1`,
+      [id]
+    );
     if (rows.length === 0) return res.json(fail('菜品不存在'));
-    res.json(success(rows[0]));
+
+    const dish = rows[0];
+    dish.recommended = false;
+    dish.can_recommend = false;
+
+    if (req.user) {
+      const [recs] = await pool.query(
+        'SELECT id FROM dish_recommendations WHERE user_id = ? AND dish_id = ?',
+        [req.user.id, id]
+      );
+      dish.recommended = recs.length > 0;
+
+      // 只有这道菜出现在已完成（status 3）的预约里，才可以推荐
+      const [eaten] = await pool.query(
+        `SELECT 1 FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.user_id = ? AND o.status = 3 AND oi.dish_id = ? LIMIT 1`,
+        [req.user.id, id]
+      );
+      dish.can_recommend = eaten.length > 0;
+    }
+
+    res.json(success(dish));
   } catch (err) {
     res.json(fail('获取失败'));
   }
@@ -116,6 +149,7 @@ async function getPopularDishes(req, res) {
 
     const [rows] = await pool.query(`
       SELECT d.*,
+        (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count,
         COALESCE(f.cnt, 0) as fav_count,
         COALESCE(r.avg_rating, 0) as avg_rating,
         COALESCE(r.review_count, 0) as review_count,
@@ -131,6 +165,49 @@ async function getPopularDishes(req, res) {
     res.json(success(rows));
   } catch (err) {
     res.json(fail('获取失败'));
+  }
+}
+
+// 朋友推荐：吃过且预约已完成才可推荐，再点一次取消
+async function toggleRecommendation(req, res) {
+  try {
+    const userId = req.user.id;
+    const dishId = req.params.id;
+
+    const [dishes] = await pool.query('SELECT id FROM dishes WHERE id = ? AND status = 1', [dishId]);
+    if (dishes.length === 0) return res.json(fail('菜品不存在或已下架'));
+
+    const [eaten] = await pool.query(
+      `SELECT 1 FROM orders o
+       JOIN order_items oi ON oi.order_id = o.id
+       WHERE o.user_id = ? AND o.status = 3 AND oi.dish_id = ? LIMIT 1`,
+      [userId, dishId]
+    );
+    if (eaten.length === 0) return res.json(fail('等你尝过这道菜再推荐'));
+
+    const [existing] = await pool.query(
+      'SELECT id FROM dish_recommendations WHERE user_id = ? AND dish_id = ?',
+      [userId, dishId]
+    );
+
+    let recommended;
+    if (existing.length > 0) {
+      await pool.query('DELETE FROM dish_recommendations WHERE user_id = ? AND dish_id = ?', [userId, dishId]);
+      recommended = false;
+    } else {
+      await pool.query('INSERT INTO dish_recommendations (user_id, dish_id) VALUES (?, ?)', [userId, dishId]);
+      recommended = true;
+    }
+
+    const [counts] = await pool.query(
+      'SELECT COUNT(*) as count FROM dish_recommendations WHERE dish_id = ?',
+      [dishId]
+    );
+
+    res.json(success({ recommended, count: counts[0].count }, recommended ? '已推荐' : '已取消推荐'));
+  } catch (err) {
+    console.error('推荐失败:', err);
+    res.json(fail('操作失败'));
   }
 }
 
@@ -261,6 +338,7 @@ async function deleteCategory(req, res) {
 
 module.exports = {
   getStoreInfo, updateStore, getCategories, getDishes, getRecommendedDishes, searchDishes, getDishDetail, getPopularDishes,
+  toggleRecommendation,
   merchantGetDishes, addDish, updateDish, deleteDish, uploadImage,
   merchantGetCategories, addCategory, updateCategory, deleteCategory,
   getFavorites, addFavorite, removeFavorite,
@@ -273,7 +351,9 @@ async function getFavorites(req, res) {
   try {
     const userId = req.user.id;
     const [rows] = await pool.query(
-      'SELECT d.*, f.id as favorite_id FROM favorites f JOIN dishes d ON f.dish_id = d.id WHERE f.user_id = ? ORDER BY f.created_at DESC',
+      `SELECT d.*, f.id as favorite_id,
+        (SELECT COUNT(*) FROM dish_recommendations dr WHERE dr.dish_id = d.id) AS recommend_count
+       FROM favorites f JOIN dishes d ON f.dish_id = d.id WHERE f.user_id = ? ORDER BY f.created_at DESC`,
       [userId]
     );
     res.json(success(rows));

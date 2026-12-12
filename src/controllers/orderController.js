@@ -6,23 +6,20 @@ async function createOrder(req, res) {
   const conn = await pool.getConnection();
   try {
     const userId = req.user.id;
-    const { items, remark = '', table_no = '' } = req.body;
+    const { items, remark = '', table_no = '', meal_time = null, guest_count = 1 } = req.body;
 
     if (!items || items.length === 0) {
       return res.json(fail('请选择菜品'));
     }
+    if (!meal_time) {
+      return res.json(fail('请选择用餐时间'));
+    }
 
     await conn.beginTransaction();
 
-    const [stores] = await conn.query('SELECT id FROM stores ORDER BY id DESC LIMIT 1');
-    const storeId = stores.length > 0 ? stores[0].id : null;
-    if (!storeId) {
-      await conn.rollback();
-      return res.json(fail('店铺不存在'));
-    }
-
-    // 计算总价并检查库存
+    // 计算总价并检查库存；订单归属按菜品所属家宴（店铺）确定
     let totalAmount = 0;
+    let storeId = null;
     const orderItems = [];
 
     for (const item of items) {
@@ -33,6 +30,13 @@ async function createOrder(req, res) {
       }
 
       const dish = dishes[0];
+      if (storeId === null) {
+        storeId = dish.store_id;
+      } else if (storeId !== dish.store_id) {
+        await conn.rollback();
+        return res.json(fail('一次预约只能选择同一份菜单的菜品'));
+      }
+
       if (dish.stock < item.quantity) {
         await conn.rollback();
         return res.json(fail(`${dish.name} 库存不足`));
@@ -48,13 +52,18 @@ async function createOrder(req, res) {
       });
     }
 
+    if (!storeId) {
+      await conn.rollback();
+      return res.json(fail('菜单不存在'));
+    }
+
     // 生成订单号
     const orderNo = generateOrderNo();
 
-    // 插入订单
+    // 插入预约单：创建即“待主人确认”（status 1）
     const [orderResult] = await conn.query(
-      'INSERT INTO orders (order_no, user_id, store_id, total_amount, actual_amount, remark, table_no, status) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
-      [orderNo, userId, storeId, totalAmount, totalAmount, remark, table_no]
+      'INSERT INTO orders (order_no, user_id, store_id, total_amount, actual_amount, remark, table_no, meal_time, guest_count, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
+      [orderNo, userId, storeId, totalAmount, totalAmount, remark, table_no, meal_time, guest_count]
     );
 
     const orderId = orderResult.insertId;
@@ -76,11 +85,11 @@ async function createOrder(req, res) {
 
     await conn.commit();
 
-    res.json(success({ order_id: orderId, order_no: orderNo, total_amount: totalAmount }, '下单成功'));
+    res.json(success({ order_id: orderId, order_no: orderNo, total_amount: totalAmount }, '预约提交成功'));
   } catch (err) {
     await conn.rollback();
-    console.error('创建订单失败:', err);
-    res.json(fail('下单失败'));
+    console.error('创建预约失败:', err);
+    res.json(fail('预约提交失败'));
   } finally {
     conn.release();
   }
@@ -148,10 +157,32 @@ async function getOrderDetail(req, res) {
       reviewMap[r.dish_id] = { rating: r.rating, content: r.content, created_at: r.created_at };
     }
 
-    // 给每个 item 标记 review 信息
+    // 推荐人数 & 我是否推荐过
+    const recMap = {};
+    const myRecs = new Set();
+    if (items.length > 0) {
+      const dishIds = items.map(i => i.dish_id);
+      const ph = dishIds.map(() => '?').join(',');
+      const [counts] = await pool.query(
+        `SELECT dish_id, COUNT(*) as cnt FROM dish_recommendations WHERE dish_id IN (${ph}) GROUP BY dish_id`,
+        dishIds
+      );
+      for (const c of counts) recMap[c.dish_id] = c.cnt;
+
+      const [mine] = await pool.query(
+        `SELECT dish_id FROM dish_recommendations WHERE user_id = ? AND dish_id IN (${ph})`,
+        [req.user.id, ...dishIds]
+      );
+      for (const m of mine) myRecs.add(m.dish_id);
+    }
+
+    // 给每个 item 标记评价、推荐信息
     const itemsWithReview = items.map(item => ({
       ...item,
-      review: reviewMap[item.dish_id] || null
+      review: reviewMap[item.dish_id] || null,
+      recommend_count: recMap[item.dish_id] || 0,
+      recommended: myRecs.has(item.dish_id),
+      can_recommend: orders[0].status === 3
     }));
 
     res.json(success({ ...orders[0], items: itemsWithReview }));
@@ -166,7 +197,7 @@ async function cancelOrder(req, res) {
     const { id } = req.params;
     const [orders] = await pool.query('SELECT * FROM orders WHERE id = ? AND user_id = ?', [id, req.user.id]);
     if (orders.length === 0) return res.json(fail('订单不存在'));
-    if (orders[0].status > 1) return res.json(fail('当前状态无法取消'));
+    if (orders[0].status !== 1) return res.json(fail('主人确认后无法自行取消，请联系主人'));
 
     await pool.query('UPDATE orders SET status = 4 WHERE id = ?', [id]);
 
@@ -218,13 +249,25 @@ async function updateOrderStatus(req, res) {
     if (orders.length === 0) return res.json(fail('订单不存在'));
 
     const currentStatus = orders[0].status;
-    const validTransitions = { 1: 2, 2: 3 };
-    if (validTransitions[currentStatus] !== newStatus) {
+    // 1 待主人确认 -> 2 准备中 / 4 已取消（拒绝）
+    // 2 准备中 -> 3 已完成
+    const validTransitions = { 1: [2, 4], 2: [3] };
+    if (!validTransitions[currentStatus] || !validTransitions[currentStatus].includes(newStatus)) {
       return res.json(fail('无效的状态变更'));
     }
 
     await pool.query('UPDATE orders SET status = ? WHERE id = ?', [newStatus, id]);
-    res.json(success(null, '更新成功'));
+
+    // 拒绝预约时恢复库存
+    if (newStatus === 4) {
+      const [items] = await pool.query('SELECT dish_id, quantity FROM order_items WHERE order_id = ?', [id]);
+      for (const item of items) {
+        await pool.query('UPDATE dishes SET stock = stock + ?, sales = GREATEST(sales - ?, 0) WHERE id = ?',
+          [item.quantity, item.quantity, item.dish_id]);
+      }
+    }
+
+    res.json(success(null, newStatus === 4 ? '已拒绝该预约' : '更新成功'));
   } catch (err) {
     res.json(fail('更新失败'));
   }

@@ -1,6 +1,6 @@
 {
   "name": "order-app-server",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "description": "点餐小程序后端",
   "main": "app.js",
   "scripts": {
